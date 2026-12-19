@@ -33,7 +33,11 @@ interface EditMapProps extends MapProps {
     mode: mode,
     helpText: string,
     robotStatus: StatusState,
-    enqueueSnackbar: ProviderContext["enqueueSnackbar"]
+    enqueueSnackbar: ProviderContext["enqueueSnackbar"],
+    targetMapId?: string,
+    hiddenSegmentIds?: ReadonlyArray<string>,
+    onSegmentSelectionChange?: (segmentIds: ReadonlyArray<string>) => void,
+    onCuttingLineChange?: (present: boolean) => void
 }
 
 interface EditMapState extends MapState {
@@ -80,6 +84,7 @@ class EditMap extends BaseMap<EditMapProps, EditMapState> {
             helpDialogOpen: false
         };
 
+        this.mapLayerManager.setDimmedSegmentIds([...(props.hiddenSegmentIds ?? [])]);
         this.updateVirtualRestrictionClientStructures(props.mode !== "virtual_restrictions");
         this.updateMapAnnotationsClientStructures(props.mode !== "annotations");
     }
@@ -136,6 +141,8 @@ class EditMap extends BaseMap<EditMapProps, EditMapState> {
             })
         });
 
+        this.markHiddenSegments();
+
         if (mode === "virtual_restrictions") {
             // remove all segment labels
             this.structureManager.getMapStructures().forEach(s => {
@@ -148,6 +155,7 @@ class EditMap extends BaseMap<EditMapProps, EditMapState> {
 
 
     protected updateState() : void {
+        this.keepSingleRoomSelection();
         super.updateState();
 
         const segmentNames = {} as Record<string, string>;
@@ -329,24 +337,126 @@ class EditMap extends BaseMap<EditMapProps, EditMapState> {
         }
     }
 
-    private clearSegmentStructures() : void {
-        this.structureManager.getMapStructures().forEach(s => {
-            if (s.type === SegmentLabelMapStructure.TYPE) {
-                const label = s as SegmentLabelMapStructure;
+    private segmentLabels(): Array<SegmentLabelMapStructure> {
+        return this.structureManager.getMapStructures().filter((s): s is SegmentLabelMapStructure => s instanceof SegmentLabelMapStructure);
+    }
 
-                label.selected = false;
-            }
+    private markHiddenSegments(): void {
+        const hidden = this.props.hiddenSegmentIds ?? [];
+
+        this.segmentLabels().forEach(label => {
+            label.hidden = this.props.hiddenSegmentIds?.includes(label.id);
         });
+        this.mapLayerManager.setDimmedSegmentIds([...hidden]);
+    }
 
+    // Selecting rooms only to look at them: joining needs a docked robot with segment editing.
+    private inspectsSingleRoom(props: Readonly<EditMapProps> = this.props): boolean {
+        return props.targetMapId !== undefined &&
+            props.mode === "segments" &&
+            !(props.robotStatus.value === "docked" && props.supportedCapabilities[Capability.MapSegmentEdit]);
+    }
+
+    // While inspecting, the newest selection replaces the others.
+    private keepSingleRoomSelection(): void {
+        if (!this.inspectsSingleRoom()) {
+            return;
+        }
+
+        const selected = this.segmentLabels().filter(label => label.selected);
+        if (selected.length > 1) {
+            const previous = this.state.selectedSegmentIds;
+            const newest = selected.find(label => !previous.includes(label.id)) ??
+                selected.find(label => label.id === previous[previous.length - 1]) ??
+                selected[selected.length - 1];
+
+            selected.forEach(label => {
+                label.selected = label === newest;
+            });
+        }
+    }
+
+    private removeCuttingLine(): void {
         this.structureManager.getClientStructures().forEach(s => {
             if (s.type === CuttingLineClientStructure.TYPE) {
                 this.structureManager.removeClientStructure(s);
             }
         });
+    }
+
+    // Replaces the room selection, for example from a room list next to the map.
+    public selectSegments(segmentIds: ReadonlyArray<string>): void {
+        this.segmentLabels().forEach(label => {
+            label.selected = segmentIds.includes(label.id);
+        });
 
         this.updateState();
-
         this.redrawLayers();
+    }
+
+    // Places a cutting line across the one selected room. The line belongs to that room.
+    public addCuttingLine(): void {
+        const selected = this.segmentLabels().filter(label => label.selected);
+
+        if (this.state.cuttingLine !== undefined || this.inspectsSingleRoom() || selected.length !== 1) {
+            return;
+        }
+
+        this.placeCuttingLine({x: selected[0].x0, y: selected[0].y0});
+    }
+
+    private placeCuttingLine(center: {x: number; y: number}): void {
+        this.structureManager.addClientStructure(new CuttingLineClientStructure(
+            center.x - 15, center.y - 15,
+            center.x + 15, center.y + 15,
+            true
+        ));
+
+        this.updateState();
+        this.draw();
+    }
+
+    componentDidUpdate(prevProps: Readonly<EditMapProps>, prevState: Readonly<EditMapState>): void {
+        super.componentDidUpdate(prevProps, prevState);
+
+        const previous = prevState.selectedSegmentIds;
+        const current = this.state.selectedSegmentIds;
+        const selectionChanged = previous.length !== current.length || previous.some((id, index) => id !== current[index]);
+
+        if (selectionChanged) {
+            this.props.onSegmentSelectionChange?.(current);
+        }
+
+        if ((prevState.cuttingLine === undefined) !== (this.state.cuttingLine === undefined)) {
+            this.props.onCuttingLineChange?.(this.state.cuttingLine !== undefined);
+        }
+
+        // A status or capability change can end joining while two rooms are selected.
+        if (!this.inspectsSingleRoom(prevProps) && this.inspectsSingleRoom()) {
+            this.updateState();
+            this.redrawLayers();
+        }
+
+        // A cutting line splits the room that was selected when it was placed. Any other
+        // selection, or a robot that can no longer split, discards it.
+        if (
+            this.state.cuttingLine !== undefined &&
+            (selectionChanged || current.length !== 1 || this.inspectsSingleRoom())
+        ) {
+            this.removeCuttingLine();
+            this.updateState();
+            this.draw();
+        }
+
+        if ((prevProps.hiddenSegmentIds ?? []).join() !== (this.props.hiddenSegmentIds ?? []).join()) {
+            this.markHiddenSegments();
+            this.redrawLayers();
+        }
+    }
+
+    private clearSegmentStructures() : void {
+        this.removeCuttingLine();
+        this.selectSegments([]);
     }
 
     protected onMapUpdate() : void {
@@ -367,12 +477,15 @@ class EditMap extends BaseMap<EditMapProps, EditMapState> {
 
     //eslint-disable-next-line @typescript-eslint/explicit-module-boundary-types
     protected onTap(evt: any): boolean | void {
-        // Only allow map interaction while the robot is docked
-        if (this.props.robotStatus.value === "docked") {
-            if (super.onTap(evt)) {
-                return true;
-            }
+        // Edits need a docked robot. Saved-map editors can still select a room to inspect it.
+        const docked = this.props.robotStatus.value === "docked";
+        const inspecting = this.inspectsSingleRoom();
 
+        if (docked && !inspecting && super.onTap(evt)) {
+            return true;
+        }
+
+        if (docked || inspecting) {
             if (
                 this.props.mode === "segments" &&
                 this.state.cuttingLine === undefined
@@ -383,13 +496,22 @@ class EditMap extends BaseMap<EditMapProps, EditMapState> {
                 const intersectingSegmentId = this.mapLayerManager.getIntersectingSegment(tappedPointInMapSpace.x, tappedPointInMapSpace.y);
 
                 if (intersectingSegmentId) {
-                    const segmentLabels = this.structureManager.getMapStructures().filter(s => {
-                        return s.type === SegmentLabelMapStructure.TYPE;
-                    }) as Array<SegmentLabelMapStructure>;
+                    const segmentLabels = this.segmentLabels();
 
                     const matchedSegmentLabel = segmentLabels.find(l => {
                         return l.id === intersectingSegmentId;
                     });
+
+                    if (matchedSegmentLabel && inspecting) {
+                        segmentLabels.forEach(label => {
+                            label.selected = label === matchedSegmentLabel;
+                        });
+
+                        this.updateState();
+                        this.redrawLayers();
+
+                        return true;
+                    }
 
                     if (
                         this.state.selectedSegmentIds.length < 2 ||
@@ -450,28 +572,8 @@ class EditMap extends BaseMap<EditMapProps, EditMapState> {
                                 [Capability.MapSegmentRename]: this.props.supportedCapabilities[Capability.MapSegmentRename],
                                 [Capability.MapSegmentMaterialControl]: this.props.supportedCapabilities[Capability.MapSegmentMaterialControl]
                             }}
-                            onAddCuttingLine={() => {
-                                const currentCenter = this.getCurrentViewportCenterCoordinatesInPixelSpace();
-
-                                const p0 = {
-                                    x: currentCenter.x -15,
-                                    y: currentCenter.y -15
-                                };
-                                const p1 = {
-                                    x: currentCenter.x +15,
-                                    y: currentCenter.y +15
-                                };
-
-                                this.structureManager.addClientStructure(new CuttingLineClientStructure(
-                                    p0.x, p0.y,
-                                    p1.x, p1.y,
-                                    true
-                                ));
-
-                                this.updateState();
-
-                                this.draw();
-                            }}
+                            targetMapId={this.props.targetMapId}
+                            onAddCuttingLine={() => this.placeCuttingLine(this.getCurrentViewportCenterCoordinatesInPixelSpace())}
                             onClear={() => {
                                 this.clearSegmentStructures();
                             }}
@@ -488,6 +590,7 @@ class EditMap extends BaseMap<EditMapProps, EditMapState> {
                             virtualWalls={this.state.virtualWalls}
                             noGoAreas={this.state.noGoAreas}
                             noMopAreas={this.state.noMopAreas}
+                            targetMapId={this.props.targetMapId}
 
                             convertPixelCoordinatesToCMSpace={(coordinates => {
                                 return this.structureManager.convertPixelCoordinatesToCMSpace(coordinates);

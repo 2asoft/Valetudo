@@ -18,6 +18,8 @@ class SegmentLabelMapStructure extends MapStructure {
     id: string;
     selected: boolean;
     topLabel: string | undefined;
+    /** Set by editors that show which rooms the firmware hides. */
+    hidden?: boolean;
     private active: boolean;
     private area: number;
     public name: string | undefined;
@@ -111,17 +113,22 @@ class SegmentLabelMapStructure extends MapStructure {
 
         const textPadding = 0.75 * scaleFactor;
         const finalY = iconBottomEdgeY + textPadding;
-        const baseFontSize = 2.75 * scaleFactor;
+        const showsRoomVisibility = this.hidden !== undefined;
+        const baseFontSize = showsRoomVisibility ? Math.max(considerHiDPI(12), 2.75 * scaleFactor) : 2.75 * scaleFactor;
 
         const linesToDraw= [];
 
         if (this.name) {
-            const maxNameLabelLength = Math.min(3 * scaleFactor, 48);
+            const maxNameLabelLength = Math.min(Math.max(showsRoomVisibility ? 10 : 0, 3 * scaleFactor), 48);
             const nameLabel = this.name.length > maxNameLabelLength ?
                 `${this.name.substring(0, maxNameLabelLength - 3)}...` :
                 this.name;
 
             linesToDraw.push({ text: nameLabel, fontSize: baseFontSize });
+        }
+
+        if (this.hidden) {
+            linesToDraw.push({ text: "Hidden", fontSize: baseFontSize - 2 });
         }
 
         if (scaleFactor >= considerHiDPI(11)) {

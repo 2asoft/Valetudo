@@ -22,6 +22,7 @@ export class MapLayerManager {
         idMapping: {[key: string]: string}
     };
     private selectedSegmentIds: string[];
+    private dimmedSegmentIds: string[] = [];
 
     constructor() {
         this.width = 1;
@@ -111,7 +112,8 @@ export class MapLayerManager {
                         mapLayers: data.metaData.nonce !== this.mapLayerManagerWorkerLastNonce ? data.layers : undefined,
                         pixelSize: data.pixelSize,
                         paletteMode: paletteMode,
-                        selectedSegmentIds: this.selectedSegmentIds
+                        selectedSegmentIds: this.selectedSegmentIds,
+                        dimmedSegmentIds: this.dimmedSegmentIds
                     });
 
                     this.mapLayerManagerWorkerLastNonce = data.metaData.nonce;
@@ -130,7 +132,8 @@ export class MapLayerManager {
                         data.layers,
                         data.pixelSize,
                         paletteMode,
-                        this.selectedSegmentIds
+                        this.selectedSegmentIds,
+                        this.dimmedSegmentIds
                     );
 
                     this.segmentLookupInfo = {
@@ -186,6 +189,26 @@ export class MapLayerManager {
 
     setSelectedSegmentIds(selectedSegmentIds: string[]) {
         this.selectedSegmentIds = selectedSegmentIds;
+    }
+
+    // Dimmed segments use the unselected colors unless they are selected.
+    setDimmedSegmentIds(dimmedSegmentIds: string[]) {
+        this.dimmedSegmentIds = dimmedSegmentIds;
+    }
+
+    dispose(): void {
+        this.mapLayerManagerWorker.terminate();
+        this.mapLayerManagerWorkerAvailable = false;
+
+        if (typeof this.pendingCallback === "function") {
+            this.pendingCallback();
+            this.pendingCallback = undefined;
+        }
+    }
+
+    getRenderedBounds() {
+        const {left, top, width, height} = this.segmentLookupInfo;
+        return {left: left, top: top, width: width, height: height};
     }
 
     getCanvas(): HTMLCanvasElement {

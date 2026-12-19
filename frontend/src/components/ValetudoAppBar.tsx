@@ -38,7 +38,7 @@ import {
     SmartToy as AiIcon,
     SvgIconComponent
 } from "@mui/icons-material";
-import {Link, useLocation} from "react-router-dom";
+import {Link, matchPath, useLocation} from "react-router-dom";
 import ValetudoEvents from "./ValetudoEvents";
 import {Capability, useDuststreamingConfigurationQuery} from "../api";
 import {useCapabilitiesSupported} from "../CapabilitiesProvider";
@@ -164,12 +164,19 @@ const menuTree: Array<MenuEntry | MenuSubEntry | MenuSubheader> = [
 
                 Capability.MapSegmentEdit,
                 Capability.MapSegmentRename,
+                Capability.MultiMapControl,
 
                 Capability.CombinedVirtualRestrictions,
                 Capability.MapAnnotations
             ],
             type: "anyof"
         }
+    },
+    {
+        kind: "MenuSubEntry",
+        route: "/options/map_management/saved_maps",
+        title: "Saved Maps",
+        parentRoute: "/options/map_management"
     },
     {
         kind: "MenuSubEntry",
@@ -342,8 +349,11 @@ const ValetudoAppBar: React.FunctionComponent<{ paletteMode: PaletteMode, setPal
     });
     const duststreamingEnabled = duststreamingConfiguration?.enabled === true;
 
-    //@ts-ignore
-    const currentMenuEntry = menuTree.find(element => element.route === currentLocation) ?? menuTree[0];
+    const currentMenuEntry = menuTree.find(element =>
+        element.kind !== "Subheader" && (element.route === currentLocation ||
+            (element.route === "/options/map_management/saved_maps" &&
+                matchPath(`${element.route}/:mapId/edit`, currentLocation)))
+    ) ?? menuTree[0];
 
     const pageTitle = React.useMemo(() => {
         let ret = "";
@@ -574,6 +584,8 @@ const ValetudoAppBar: React.FunctionComponent<{ paletteMode: PaletteMode, setPal
 
     const toolbarContent = React.useMemo(() => {
         switch (currentMenuEntry.kind) {
+            case "Subheader":
+                return null;
             case "MenuEntry":
                 return (
                     <>
@@ -615,9 +627,6 @@ const ValetudoAppBar: React.FunctionComponent<{ paletteMode: PaletteMode, setPal
                         </Typography>
                     </>
                 );
-            case "Subheader":
-                //This can never happen
-                return (<></>);
         }
     }, [currentMenuEntry, setDrawerOpen, pageTitle]);
 

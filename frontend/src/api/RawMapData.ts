@@ -43,9 +43,12 @@ export interface RawMapLayerDimension {
 export interface RawMapLayerMetaData {
     area: number;
     segmentId?: string;
+    cleanOrder?: number;
     name?: string;
     active?: boolean;
     material?: RawMapLayerMaterial
+    /** Dreame only. false marks a room the firmware hides. */
+    dreameVisibility?: boolean | null;
 }
 
 export enum RawMapLayerType {
@@ -85,4 +88,7 @@ export enum RawMapEntityType {
 export interface RawMapDataMetaData {
     version: number;
     nonce: string;
+    defaultMap?: boolean;
+    dreameMapId?: number;
+    dreameRismMapId?: number;
 }

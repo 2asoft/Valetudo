@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/explicit-module-boundary-types */
 import { useSnackbar } from "notistack";
 import React from "react";
+import {create} from "zustand";
 import {
     QueryClient,
     useMutation,
@@ -26,6 +27,10 @@ import {
     fetchManualControlState,
     fetchMap,
     fetchMapSegmentationProperties,
+    fetchMultiMapPreview,
+    fetchMultiMapState,
+    fetchSegmentPreferencesApplyControlState,
+    fetchSegmentPreferencesState,
     fetchMQTTConfiguration,
     fetchMQTTProperties,
     fetchNTPClientConfiguration,
@@ -58,6 +63,7 @@ import {
     sendCleanZonesCommand,
     sendCombinedVirtualRestrictionsUpdate,
     sendConsumableReset,
+    sendDeleteMap,
     sendDoNotDisturbConfiguration,
     sendGoToCommand,
     sendHTTPBasicAuthConfiguration,
@@ -70,7 +76,15 @@ import {
     sendNTPClientConfiguration,
     sendObstacleAvoidanceControlState,
     sendPersistentMapEnabled,
+    sendRenameMap,
     sendRenameSegmentCommand,
+    sendRotateMap,
+    sendSelectMap,
+    sendSegmentOrder,
+    sendSegmentPreference,
+    sendSegmentPreferencesApplyControlEnabled,
+    sendRecoveryFloor,
+    sendSegmentVisibility,
     sendSpeakerTestCommand,
     sendSpeakerVolume,
     sendSplitSegmentCommand,
@@ -183,6 +197,7 @@ import {
     MopDockMopDryingDuration,
     MopDockMopWashTemperature,
     MQTTConfiguration,
+    MultiMapState,
     NetworkAdvertisementConfiguration,
     NTPClientConfiguration,
     NTPClientStatus,
@@ -211,6 +226,9 @@ enum QueryKey {
     Segments = "segments",
     MapSegmentationProperties = "map_segmentation_properties",
     PersistentMap = "persistent_map",
+    MultiMap = "multi_map",
+    SegmentPreferences = "segment_preferences",
+    SegmentPreferencesApplyControl = "segment_preferences_apply_control",
     RobotInformation = "robot_information",
     ValetudoInformation = "valetudo_information",
     ValetudoVersion = "valetudo_version",
@@ -320,11 +338,12 @@ const useSSECacheUpdater = <T>(
 
     React.useEffect(() => {
         return subscriber((data) => {
-            queryClient.setQueryData<T>([key], (oldData) => {
-                return data;
-            }, {
-                updatedAt: Date.now()
-            });
+            const queryKey = [key];
+            // A full map event supersedes any HTTP snapshot already on its way.
+            if (key === QueryKey.Map && queryClient.getQueryState(queryKey)?.fetchStatus === "fetching") {
+                void queryClient.cancelQueries({queryKey: queryKey, exact: true});
+            }
+            queryClient.setQueryData<T>(queryKey, data);
         });
     }, [key, queryClient, subscriber]);
 };
@@ -366,7 +385,7 @@ export const useRobotMapQuery = () => {
 
     return useQuery({
         queryKey: [QueryKey.Map],
-        queryFn: fetchMap,
+        queryFn: ({signal}) => fetchMap(signal),
 
         staleTime: 1000
     });
@@ -450,10 +469,10 @@ export const usePresetSelectionMutation = (
     const queryClient = useQueryClient();
 
     return useMutation({
+        mutationKey: ["select-preset", capability],
+        scope: {id: "select-preset"},
         mutationFn: (level: PresetSelectionState["value"]) => {
-            return updatePresetSelection(capability, level).then(
-                fetchStateAttributes
-            );
+            return updatePresetSelection(capability, level).then(fetchStateAttributes);
         },
         onSuccess: (data) => {
             queryClient.setQueryData<RobotAttribute[]>([QueryKey.Attributes], data, {
@@ -682,7 +701,7 @@ export const useConsumableStateQuery = () => {
 
 const useValetudoFetchingMutation = <TData, TVariables>(options: {
     onError: ((error: unknown) => void),
-    queryKey: Array<QueryKey>,
+    queryKey: Array<unknown>,
     mutationFn: MutationFunction<TData, TVariables>
 }) => {
     const queryClient = useQueryClient();
@@ -1056,6 +1075,182 @@ export const usePersistentMapMutation = () => {
             return sendPersistentMapEnabled(enabled).then(fetchPersistentMapState);
         },
         onError: useOnCommandError(Capability.PersistentMapControl)
+    });
+};
+
+export const useSegmentPreferencesApplyControlQuery = (enabled = true) => {
+    return useQuery( {
+        queryKey: [QueryKey.SegmentPreferencesApplyControl],
+        queryFn: fetchSegmentPreferencesApplyControlState,
+        enabled: enabled,
+
+        staleTime: Infinity
+    });
+};
+
+export const useSegmentPreferencesApplyControlMutation = () => {
+    return useValetudoFetchingMutation({
+        queryKey: [QueryKey.SegmentPreferencesApplyControl],
+        mutationFn: (enabled: boolean) => {
+            return sendSegmentPreferencesApplyControlEnabled(enabled).then(fetchSegmentPreferencesApplyControlState);
+        },
+        onError: useOnCommandError(Capability.SegmentPreferencesApplyControl)
+    });
+};
+
+const savedMapList = {queryKey: [QueryKey.MultiMap], exact: true};
+
+export const useMultiMapQuery = (enabled = true, refetchInterval: number | false = false) => {
+    return useQuery( {
+        queryKey: savedMapList.queryKey,
+        queryFn: ({signal}) => fetchMultiMapState(signal),
+        enabled: enabled,
+        refetchInterval: refetchInterval,
+
+        staleTime: 30_000
+    });
+};
+
+export const useMultiMapPreviewQuery = (mapId: string, enabled = true) => {
+    return useQuery({
+        queryKey: [QueryKey.MultiMap, "preview", mapId],
+        queryFn: () => fetchMultiMapPreview(mapId),
+        enabled: enabled,
+
+        staleTime: 30_000
+    });
+};
+
+// Both Home and Saved Maps select floors. The firmware can acknowledge a selection
+// before its live map arrives, including while the user navigates between those pages.
+export const useFloorSelection = create<{
+    pendingId?: string;
+    accepted?: {id: string; since: number};
+}>(() => ({}));
+
+export const useSelectMapMutation = () => {
+    const queryClient = useQueryClient();
+    const pendingId = useFloorSelection(state => state.pendingId);
+    const {mutate} = useMutation({
+        scope: {id: "select-saved-map"},
+        mutationFn: async (mapId: string) => {
+            useFloorSelection.setState({pendingId: mapId});
+            await sendSelectMap(mapId);
+        },
+        onSuccess: async (_, mapId) => {
+            await queryClient.cancelQueries(savedMapList);
+            queryClient.setQueryData<MultiMapState>(savedMapList.queryKey, previous => previous && ({
+                selectedMapId: mapId,
+                maps: previous.maps.map(map => ({...map, selected: map.id === mapId}))
+            }));
+            useFloorSelection.setState({accepted: {id: mapId, since: Date.now()}});
+            void queryClient.invalidateQueries(savedMapList);
+        },
+        onError: useOnCommandError(Capability.MultiMapControl),
+        onSettled: () => useFloorSelection.setState({pendingId: undefined})
+    });
+    return {mutate: mutate, isPending: pendingId !== undefined};
+};
+
+export const useRenameMapMutation = () => {
+    const queryClient = useQueryClient();
+
+    return useMutation({
+        mutationFn: ({mapId, name}: {mapId: string, name: string}) => sendRenameMap(mapId, name),
+        onSuccess: () => queryClient.invalidateQueries(savedMapList),
+        onError: useOnCommandError(Capability.MultiMapControl)
+    });
+};
+
+export const useDeleteMapMutation = () => {
+    const queryClient = useQueryClient();
+
+    return useMutation({
+        mutationFn: sendDeleteMap,
+        onSuccess: async (_, mapId) => {
+            await queryClient.invalidateQueries(savedMapList);
+            queryClient.removeQueries({queryKey: [QueryKey.MultiMap, "preview", mapId]});
+            // The backend drops recovery rules that lead to the deleted floor.
+            await queryClient.invalidateQueries({queryKey: [QueryKey.SegmentPreferences]});
+        },
+        onError: useOnCommandError(Capability.MultiMapControl)
+    });
+};
+
+export const useRotateMapMutation = () => {
+    const queryClient = useQueryClient();
+
+    return useMutation({
+        mutationFn: ({mapId, rotation}: {mapId: string, rotation: number}) => sendRotateMap(mapId, rotation),
+        onSuccess: (_, {mapId}) => Promise.all([
+            queryClient.invalidateQueries(savedMapList),
+            queryClient.invalidateQueries({queryKey: [QueryKey.MultiMap, "preview", mapId]})
+        ]),
+        onError: useOnCommandError(Capability.MultiMapControl)
+    });
+};
+
+const segmentPreferencesTable = (mapId?: string) => ({queryKey: [QueryKey.SegmentPreferences, mapId], exact: true});
+
+// The Dreame backend derives this table from its current map, so the editor reads it again
+// whenever the live map's rooms change. A read started before the change must not land.
+export const useSegmentPreferencesQuery = (mapId?: string, enabled = true) => {
+    return useQuery({
+        queryKey: segmentPreferencesTable(mapId).queryKey,
+        queryFn: ({signal}) => fetchSegmentPreferencesState(mapId, signal),
+        enabled: enabled,
+
+        staleTime: 0
+    });
+};
+
+// Discards any read in flight and reads the room table again.
+export const useRefreshSegmentPreferences = (mapId?: string): (() => Promise<void>) => {
+    const queryClient = useQueryClient();
+
+    return React.useCallback(async () => {
+        const table = segmentPreferencesTable(mapId);
+
+        // invalidateQueries alone keeps an in-flight first read that has no data yet.
+        await queryClient.cancelQueries(table);
+        await queryClient.invalidateQueries(table);
+    }, [mapId, queryClient]);
+};
+
+// The firmware acknowledges a room table write before its map shows the change, so a read
+// right after the write can still return the old table. These mutations only write; the
+// table is read again afterwards and once more when the live map changes.
+const useSegmentPreferencesWrite = <TVariables>(mapId: string | undefined, mutationFn: (variables: TVariables) => Promise<void>) => {
+    const refresh = useRefreshSegmentPreferences(mapId);
+
+    return useMutation({
+        mutationFn: mutationFn,
+        onSettled: refresh,
+        onError: useOnCommandError(Capability.SegmentPreferences)
+    });
+};
+
+export const useSegmentOrderMutation = (mapId?: string) => {
+    return useSegmentPreferencesWrite(mapId, (segmentIds: ReadonlyArray<string>) => {
+        return sendSegmentOrder([...segmentIds], mapId);
+    });
+};
+
+export const useSegmentPreferenceMutation = (mapId?: string) => {
+    return useSegmentPreferencesWrite(mapId, (parameters: {segmentId: string, key: string, value: number}) => {
+        return sendSegmentPreference(parameters.segmentId, parameters.key, parameters.value, mapId);
+    });
+};
+
+export const useRecoveryFloorMutation = (mapId: string) => {
+    return useSegmentPreferencesWrite(mapId, (parameters: {segmentId: string, destination: string | null}) => {
+        return sendRecoveryFloor(mapId, parameters.segmentId, parameters.destination);
+    });
+};
+
+export const useSegmentVisibilityMutation = (mapId?: string) => {
+    return useSegmentPreferencesWrite(mapId, (parameters: {segmentId: string, visibility: "visible" | "hidden"}) => {
+        return sendSegmentVisibility(parameters.segmentId, parameters.visibility, mapId);
     });
 };
 

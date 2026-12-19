@@ -37,7 +37,7 @@ import {
 } from "@mui/icons-material";
 import {AddCuttingLineIcon, RenameIcon} from "../../../components/CustomIcons";
 
-const getMaterialLabel = (material: MapSegmentMaterial): string => {
+export const getMaterialLabel = (material: MapSegmentMaterial): string => {
     switch (material) {
         case MapSegmentMaterial.Generic:
             return "Generic";
@@ -67,7 +67,7 @@ interface SegmentRenameDialogProps {
     onRename: (newName: string) => void;
 }
 
-const SegmentRenameDialog = (props: SegmentRenameDialogProps) => {
+export const SegmentRenameDialog = (props: SegmentRenameDialogProps) => {
     const {open, onClose, currentName, onRename} = props;
     const [name, setName] = React.useState(currentName);
 
@@ -124,7 +124,7 @@ interface SegmentMaterialDialogProps {
     onSubmit: (material: MapSegmentMaterial) => void;
 }
 
-const SegmentMaterialDialog = (props: SegmentMaterialDialogProps) => {
+export const SegmentMaterialDialog = (props: SegmentMaterialDialogProps) => {
     const {open, onClose, name, currentMaterial, onSubmit} = props;
     const [material, setMaterial] = React.useState<MapSegmentMaterial>(currentMaterial);
 
@@ -188,6 +188,7 @@ interface SegmentActionsProperties {
     segmentNames: Record<string, string>;
     segmentMaterials: Record<string, RawMapLayerMaterial>;
     cuttingLine: CuttingLineClientStructure | undefined,
+    targetMapId?: string,
 
     convertPixelCoordinatesToCMSpace(coordinates: PointCoordinates): PointCoordinates
 
@@ -210,6 +211,7 @@ const SegmentActions = (
         segmentNames,
         segmentMaterials,
         cuttingLine,
+        targetMapId,
         convertPixelCoordinatesToCMSpace,
         supportedCapabilities,
         onAddCuttingLine,
@@ -260,9 +262,10 @@ const SegmentActions = (
             pB: convertPixelCoordinatesToCMSpace({
                 x: cuttingLine.x1,
                 y: cuttingLine.y1
-            })
+            }),
+            map_id: targetMapId
         });
-    }, [canEdit, splitSegment, selectedSegmentIds, cuttingLine, convertPixelCoordinatesToCMSpace]);
+    }, [canEdit, splitSegment, selectedSegmentIds, cuttingLine, targetMapId, convertPixelCoordinatesToCMSpace]);
 
     const handleJoinClick = React.useCallback(() => {
         if (!canEdit || selectedSegmentIds.length !== 2) {
@@ -272,8 +275,9 @@ const SegmentActions = (
         joinSegments({
             segment_a_id: selectedSegmentIds[0],
             segment_b_id: selectedSegmentIds[1],
+            map_id: targetMapId
         });
-    }, [canEdit, joinSegments, selectedSegmentIds]);
+    }, [canEdit, joinSegments, selectedSegmentIds, targetMapId]);
 
     const handleRename = React.useCallback((name: string) => {
         if (!canEdit || selectedSegmentIds.length !== 1) {
@@ -302,7 +306,7 @@ const SegmentActions = (
         <Grid2 container spacing={1} direction="row-reverse" flexWrap="wrap-reverse">
             {
                 supportedCapabilities[Capability.MapSegmentEdit] &&
-                (selectedSegmentIds.length === 1 || selectedSegmentIds.length === 2) &&
+                (selectedSegmentIds.length === 2 || (selectedSegmentIds.length === 1 && targetMapId === undefined)) &&
                 cuttingLine === undefined &&
 
                 <Grid2>
@@ -406,6 +410,7 @@ const SegmentActions = (
             }
             {
                 supportedCapabilities[Capability.MapSegmentEdit] &&
+                targetMapId === undefined &&
                 selectedSegmentIds.length === 1 &&
                 cuttingLine === undefined &&
 
@@ -424,7 +429,7 @@ const SegmentActions = (
             }
             {
                 (
-                    selectedSegmentIds.length > 0 ||
+                    (selectedSegmentIds.length > (targetMapId !== undefined ? 1 : 0)) ||
                     cuttingLine !== undefined
                 ) &&
 
@@ -441,6 +446,7 @@ const SegmentActions = (
                 </Grid2>
             }
             {
+                targetMapId === undefined &&
                 !canEdit &&
                 <Grid2>
                     <Typography variant="caption" color="textSecondary">
@@ -449,6 +455,7 @@ const SegmentActions = (
                 </Grid2>
             }
             {
+                targetMapId === undefined &&
                 canEdit &&
                 selectedSegmentIds.length === 0 &&
                 <Grid2>

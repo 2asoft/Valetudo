@@ -234,7 +234,7 @@ const materialToPixelPatternHandler: {[key in RawMapLayerMaterial]: PixelPattern
     [RawMapLayerMaterial.CarpetHigh]: carpetHighPilePixelPatternHandler,
 };
 
-export function PROCESS_LAYERS(layers: Array<RawMapLayer>, pixelSize: number, paletteMode: PaletteMode, selectedSegmentIds: string[]) {
+export function PROCESS_LAYERS(layers: Array<RawMapLayer>, pixelSize: number, paletteMode: PaletteMode, selectedSegmentIds: string[], dimmedSegmentIds: string[] = []) {
     const dimensions = CALCULATE_REQUIRED_DIMENSIONS(layers);
     const width = dimensions.x.sum;
     const height = dimensions.y.sum;
@@ -286,9 +286,13 @@ export function PROCESS_LAYERS(layers: Array<RawMapLayer>, pixelSize: number, pa
                 }
                 break;
             case "segment": {
-                const colorId = colorFinder.getColor((layer.metaData.segmentId ?? ""));
+                const segmentId = layer.metaData.segmentId ?? "";
+                const colorId = colorFinder.getColor(segmentId);
 
-                if (hasSelectedSegments || selectedSegmentIds.includes(layer.metaData.segmentId ?? "")) {
+                if (
+                    selectedSegmentIds.includes(segmentId) ||
+                    (hasSelectedSegments && !dimmedSegmentIds.includes(segmentId))
+                ) {
                     color = colors.segments[colorId];
                     accentColor = accentColors.segments[colorId];
                 } else {
