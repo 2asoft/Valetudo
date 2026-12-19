@@ -52,16 +52,8 @@ class DreameZoneCleaningCapability extends ZoneCleaningCapability {
         const zones = [];
 
         options.zones.forEach((vZ, i) => {
-            const pA = DreameMapParser.CONVERT_TO_DREAME_COORDINATES(vZ.points.pA.x, vZ.points.pA.y);
-            const pC = DreameMapParser.CONVERT_TO_DREAME_COORDINATES(vZ.points.pC.x, vZ.points.pC.y);
-
             zones.push([
-                pA.x,
-                pA.y,
-
-                pC.x,
-                pC.y,
-
+                ...DreameMapParser.CONVERT_MAP_RECTANGLE(this.robot.state.map, vZ.points),
                 options.iterations ?? 1,
                 fanSpeed,
                 waterGrade

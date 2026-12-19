@@ -37,16 +37,7 @@ class Dreame1CZoneCleaningCapability extends ZoneCleaningCapability {
         const zones = [];
 
         options.zones.forEach((vZ, i) => {
-            const pA = DreameMapParser.CONVERT_TO_DREAME_COORDINATES(vZ.points.pA.x, vZ.points.pA.y);
-            const pC = DreameMapParser.CONVERT_TO_DREAME_COORDINATES(vZ.points.pC.x, vZ.points.pC.y);
-
-            zones.push([
-                pA.x,
-                pA.y,
-
-                pC.x,
-                pC.y
-            ]);
+            zones.push(DreameMapParser.CONVERT_MAP_RECTANGLE(this.robot.state.map, vZ.points));
         });
 
         const res = await this.robot.sendCommand("action",

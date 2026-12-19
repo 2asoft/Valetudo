@@ -2,6 +2,7 @@ const DreameMapParser = require("../DreameMapParser");
 const MapAnnotationsCapability = require("../../../core/capabilities/MapAnnotationsCapability");
 const RobotFirmwareError = require("../../../core/RobotFirmwareError");
 const ValetudoMapAnnotation = require("../../../entities/core/ValetudoMapAnnotation");
+const {toUnrotatedPoint} = require("../DreameMapRotation");
 
 /**
  * @extends MapAnnotationsCapability<import("../DreameValetudoRobot")>
@@ -39,6 +40,7 @@ class DreameMapAnnotationsCapability extends MapAnnotationsCapability {
      */
     async setMapAnnotations(mapAnnotations) {
         const dreamePayload = {};
+        const map = this.robot.state.map;
 
         for (const type of this.supportedAnnotationTypes) {
             switch (type) {
@@ -49,8 +51,8 @@ class DreameMapAnnotationsCapability extends MapAnnotationsCapability {
                     dreamePayload.vws.vwsl = [];
 
                     for (const annotation of mapAnnotations.filter(e => e.type === type)) {
-                        const pA = DreameMapParser.CONVERT_TO_DREAME_COORDINATES(annotation.points[0].x, annotation.points[0].y);
-                        const pC = DreameMapParser.CONVERT_TO_DREAME_COORDINATES(annotation.points[1].x, annotation.points[1].y);
+                        const pA = DreameMapParser.CONVERT_MAP_POINT(map, annotation.points[0]);
+                        const pC = DreameMapParser.CONVERT_MAP_POINT(map, annotation.points[1]);
 
                         dreamePayload.vws.vwsl.push([
                             pA.x,
@@ -70,8 +72,8 @@ class DreameMapAnnotationsCapability extends MapAnnotationsCapability {
                     dreamePayload.curtain.line = [];
 
                     for (const annotation of mapAnnotations.filter(e => e.type === type)) {
-                        const pA = DreameMapParser.CONVERT_TO_DREAME_COORDINATES(annotation.points[0].x, annotation.points[0].y);
-                        const pC = DreameMapParser.CONVERT_TO_DREAME_COORDINATES(annotation.points[1].x, annotation.points[1].y);
+                        const pA = DreameMapParser.CONVERT_MAP_POINT(map, annotation.points[0]);
+                        const pC = DreameMapParser.CONVERT_MAP_POINT(map, annotation.points[1]);
 
                         dreamePayload.curtain.line.push([
                             pA.x,
@@ -90,7 +92,7 @@ class DreameMapAnnotationsCapability extends MapAnnotationsCapability {
                     dreamePayload.vws.ramp = [];
 
                     for (const annotation of mapAnnotations.filter(e => e.type === type)) {
-                        const points = annotation.points;
+                        const points = annotation.points.map(point => toUnrotatedPoint(map, point));
                         const pA = points[0];
                         const pB = points[1];
                         const pC = points[2];

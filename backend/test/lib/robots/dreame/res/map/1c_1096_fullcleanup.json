@@ -2,7 +2,11 @@
 	"__class": "ValetudoMap",
 	"metaData": {
 		"version": 2,
-		"totalLayerArea": 304575
+		"totalLayerArea": 304575,
+		"dreameMapId": 5,
+		"dreameFrameId": 91,
+		"dreameMapSource": "regular",
+		"dreameRismMapId": 0
 	},
 	"size": {
 		"x": 6554,

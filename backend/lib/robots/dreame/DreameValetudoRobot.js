@@ -6,6 +6,7 @@ const miioCapabilities = require("../common/miioCapabilities");
 
 const DreameMapParser = require("./DreameMapParser");
 const DreameMiotHelper = require("./DreameMiotHelper");
+const {parseRotation, rotateMap} = require("./DreameMapRotation");
 
 const AttachmentStateAttribute = require("../../entities/state/attributes/AttachmentStateAttribute");
 const AttributeSubscriber = require("../../entities/AttributeSubscriber");
@@ -45,6 +46,16 @@ class DreameValetudoRobot extends MiioValetudoRobot {
 
         this.operationModes = options.operationModes ?? {};
         this.miotServices = options.miotServices;
+
+        this.dreameMapState = {
+            selectedMapId: undefined,
+            knownMapIds: [],
+            mapInfoById: {},
+            mapPreviewDataById: {},
+            mapPreviewCandidates: []
+        };
+
+        this.loadEmbeddedDreameMapState();
 
         this.registerCapability(new miioCapabilities.MiioWifiConfigurationCapability({
             robot: this,
@@ -96,16 +107,29 @@ class DreameValetudoRobot extends MiioValetudoRobot {
                 Logger.warn("Error while polling map", e);
             }
 
-            return;
+            return false;
         }
 
         if (mapPollResult.code === 0 && Array.isArray(mapPollResult.out)) {
             for (let prop of mapPollResult.out) {
-                if (prop.piid === this.miotServices.MAP.PROPERTIES.MAP_DATA.PIID && prop.value?.length > 15) {
+                const mapDataPiid = this.miotServices.MAP.PROPERTIES.MAP_DATA.PIID;
+                const cloudFileNamePiid = this.miotServices.MAP.PROPERTIES["CLOUD_FILE_NAME"]?.PIID;
+
+                if (prop.piid === mapDataPiid && prop.value?.length > 15) {
                     try {
                         await this.preprocessAndParseMap(prop.value);
                     } catch (e) {
                         Logger.warn("Error while trying to parse map from miio", e);
+                    }
+                } else if (prop.piid === cloudFileNamePiid && typeof prop.value === "string" && prop.value.length > 0) {
+                    const objectData = this.getUploadedFDSData(prop.value);
+
+                    if (objectData) {
+                        try {
+                            await this.preprocessAndParseMap(objectData);
+                        } catch (e) {
+                            Logger.warn("Error while trying to parse map object from miio", e);
+                        }
                     }
                 }
             }
@@ -129,17 +153,24 @@ class DreameValetudoRobot extends MiioValetudoRobot {
     }
 
     async parseMap(data) {
+        await this.embeddedMapsReady;
         const parsedMap = await DreameMapParser.PARSE(data);
 
         if (parsedMap instanceof ValetudoMap) {
+            const rotatedMap = rotateMap(
+                parsedMap,
+                this.getDreameMapRotationForParsedMap(parsedMap)
+            );
+
             if (
-                parsedMap.metaData?.dreamePendingMapChange === true &&
+                rotatedMap.metaData?.dreamePendingMapChange === true &&
                 this.state.map?.metaData?.dreamePendingMapChange !== true
             ) {
                 this.valetudoEventStore.raise(new PendingMapChangeValetudoEvent({}));
             }
 
-            this.state.map = parsedMap;
+            this.state.map = rotatedMap;
+            this.updateDreameMapStateFromParsedMap(rotatedMap);
 
             this.emitMapUpdated();
         }
@@ -161,11 +192,7 @@ class DreameValetudoRobot extends MiioValetudoRobot {
                 data[0] === 0x7b || data[0] === 0x5b // 0x7b = "{" 0x5b = "["
             )
         ) {
-            Logger.trace("Received unhandled multi-map json", {
-                query: query,
-                params: params,
-                data: data.toString()
-            });
+            await this.handleUploadedDreameMapJson(data, query, params);
         } else if (
             Buffer.isBuffer(data) &&
             (
@@ -193,6 +220,401 @@ class DreameValetudoRobot extends MiioValetudoRobot {
         if (!parsedMap) {
             Logger.warn("Failed to parse uploaded map");
         }
+    }
+
+    /**
+     * @private
+     */
+    loadEmbeddedDreameMapState() {
+        if (this.config.get("embedded") !== true) {
+            return;
+        }
+
+        try {
+            const mapConfig = JSON.parse(fs.readFileSync(DreameValetudoRobot.MULTI_MAP_CONFIG_PATH, {encoding: "utf8"}));
+
+            if (mapConfig.EnableMultMap === 1) {
+                this.loadEmbeddedDreameMapBackupInfo();
+                this.loadEmbeddedDreameMapInfo();
+            }
+        } catch (e) {
+            Logger.debug("Unable to read Dreame multimap config", e);
+        }
+    }
+
+    /**
+     * @private
+     */
+    loadEmbeddedDreameMapBackupInfo() {
+        try {
+            const mapBackupInfo = JSON.parse(fs.readFileSync(DreameValetudoRobot.MAP_BACKUP_INFO_PATH, {encoding: "utf8"}));
+
+            if (!Array.isArray(mapBackupInfo)) {
+                return;
+            }
+
+            const knownMapIds = new Set(this.dreameMapState.knownMapIds);
+            const mapInfoById = {...this.dreameMapState.mapInfoById};
+
+            mapBackupInfo.forEach(mapBackupEntry => {
+                if (!Number.isSafeInteger(mapBackupEntry?.id)) {
+                    return;
+                }
+
+                if (!fs.existsSync(`${DreameValetudoRobot.DIVIDE_MAP_PATH}/${mapBackupEntry.id}`)) {
+                    return;
+                }
+
+                knownMapIds.add(mapBackupEntry.id);
+
+                mapInfoById[mapBackupEntry.id] = {
+                    ...mapInfoById[mapBackupEntry.id],
+                    name: mapInfoById[mapBackupEntry.id]?.name
+                };
+            });
+
+            this.dreameMapState.knownMapIds = Array.from(knownMapIds).sort((a, b) => a - b);
+            this.dreameMapState.mapInfoById = mapInfoById;
+        } catch (e) {
+            Logger.debug("Unable to read Dreame map backup info", e);
+        }
+    }
+
+    /**
+     * @private
+     */
+    loadEmbeddedDreameMapInfo() {
+        try {
+            const mapInfo = JSON.parse(fs.readFileSync(DreameValetudoRobot.MAP_INFO_PATH, {encoding: "utf8"}));
+
+            if (Number.isSafeInteger(mapInfo?.curr_id)) {
+                this.dreameMapState.selectedMapId = mapInfo.curr_id;
+            }
+
+            if (Array.isArray(mapInfo?.mapstr)) {
+                this.dreameMapState.mapPreviewCandidates = mapInfo.mapstr.filter(mapListEntry => {
+                    return typeof mapListEntry?.map === "string";
+                }).map(mapListEntry => {
+                    return {
+                        name: mapListEntry.name,
+                        rotation: parseRotation(mapListEntry?.angle),
+                        map: mapListEntry.map
+                    };
+                });
+                this.embeddedMapsReady = this.populateDreameSavedMapPreviewCacheFromCandidates();
+            }
+        } catch (e) {
+            Logger.debug("Unable to read Dreame map info", e);
+        }
+    }
+
+    /**
+     * @public
+     * @param {number} mapId
+     * @returns {Promise<ValetudoMap>}
+     */
+    async getDreameSavedMapPreview(mapId) {
+        await this.embeddedMapsReady;
+
+        const previewData = this.dreameMapState.mapPreviewDataById[mapId];
+
+        if (
+            !previewData?.map &&
+            mapId === this.getCurrentDreameSavedMapId() &&
+            this.state.map instanceof ValetudoMap
+        ) {
+            return this.state.map;
+        }
+
+        if (!previewData?.map) {
+            throw new Error(`No preview available for map '${mapId}'.`);
+        }
+
+        const parsedMap = await DreameMapParser.PARSE(await DreameMapParser.PREPROCESS(previewData.map));
+
+        if (!(parsedMap instanceof ValetudoMap)) {
+            throw new Error(`No preview available for map '${mapId}'.`);
+        }
+
+        return rotateMap(
+            parsedMap,
+            this.dreameMapState.mapInfoById[mapId]?.rotation ?? previewData.rotation ?? 0
+        );
+    }
+
+    /**
+     * Resolve an optional public map id without allowing saved-map display data to authorize an edit.
+     * Calls without a map id preserve the legacy current-map behavior.
+     *
+     * @public
+     * @param {object} payload
+     * @param {string|undefined} mapId
+     * @returns {Promise<{map: ValetudoMap, payload: object}>}
+     */
+    async prepareDreameMapEdit(payload, mapId) {
+        if (mapId === undefined) {
+            return {
+                map: this.state.map,
+                payload: payload
+            };
+        }
+
+        if (!/^(0|[1-9]\d*)$/.test(mapId)) {
+            throw new Error(`Unknown map '${mapId}'.`);
+        }
+
+        const parsedMapId = Number(mapId);
+
+        if (!Number.isSafeInteger(parsedMapId)) {
+            throw new Error(`Unknown map '${mapId}'.`);
+        }
+
+        if (parsedMapId !== this.getCurrentDreameSavedMapId() || !(this.state.map instanceof ValetudoMap)) {
+            throw new Error(`No full editable saved map available for map '${mapId}'.`);
+        }
+
+        return {
+            map: this.state.map,
+            payload: {
+                ...payload,
+                mapid: parsedMapId
+            }
+        };
+    }
+
+    /**
+     * @private
+     * @returns {Promise<void>}
+     */
+    async populateDreameSavedMapPreviewCacheFromCandidates() {
+        if (this.dreameMapState.mapPreviewCandidates.length === 0) {
+            return;
+        }
+
+        const candidates = this.dreameMapState.mapPreviewCandidates;
+        const revision = this.mapListRevision;
+        this.dreameMapState.mapPreviewCandidates = [];
+
+        for (const candidate of candidates) {
+            try {
+                const decodedMap = await DreameMapParser.PARSE(await DreameMapParser.PREPROCESS(candidate.map));
+                const savedMapId = this.getDreameSavedMapIdForPreview(decodedMap);
+
+                if (revision !== this.mapListRevision) {
+                    return;
+                }
+
+                if (!Number.isSafeInteger(savedMapId) || !this.dreameMapState.knownMapIds.includes(savedMapId)) {
+                    continue;
+                }
+
+                this.dreameMapState.mapPreviewDataById[savedMapId] = {
+                    map: candidate.map,
+                    rotation: candidate.rotation
+                };
+
+                this.dreameMapState.mapInfoById[savedMapId] = {
+                    ...this.dreameMapState.mapInfoById[savedMapId],
+                    name: this.dreameMapState.mapInfoById[savedMapId]?.name ?? candidate.name,
+                    rotation: candidate.rotation ?? this.dreameMapState.mapInfoById[savedMapId]?.rotation
+                };
+            } catch (e) {
+                Logger.debug("Unable to parse Dreame saved map preview candidate", e);
+            }
+        }
+    }
+
+    /**
+     * @private
+     * @param {ValetudoMap} parsedMap
+     * @returns {number|undefined}
+     */
+    getDreameSavedMapIdForParsedMap(parsedMap) {
+        const rismMapId = parsedMap?.metaData?.dreameRismMapId;
+
+        return Number.isSafeInteger(rismMapId) ? rismMapId : undefined;
+    }
+
+    /**
+     * Resolve display-only saved-map previews. Firmware backup maps use the saved-map id as
+     * their raw map id, while complete current maps carry it as a RISM map id.
+     *
+     * @private
+     * @param {ValetudoMap} parsedMap
+     * @returns {number|undefined}
+     */
+    getDreameSavedMapIdForPreview(parsedMap) {
+        const rismMapId = this.getDreameSavedMapIdForParsedMap(parsedMap);
+        const rawMapId = parsedMap?.metaData?.dreameMapId;
+
+        return rismMapId ?? (Number.isSafeInteger(rawMapId) ? rawMapId : undefined);
+    }
+
+    /**
+     * @private
+     * @param {ValetudoMap} parsedMap
+     */
+    updateDreameMapStateFromParsedMap(parsedMap) {
+        const currentMapId = this.getDreameSavedMapIdForParsedMap(parsedMap);
+
+        if (currentMapId !== undefined && !this.dreameMapState.knownMapIds.includes(currentMapId)) {
+            this.dreameMapState.knownMapIds.push(currentMapId);
+            this.dreameMapState.knownMapIds.sort((a, b) => a - b);
+        }
+    }
+
+    /**
+     * @returns {number|undefined}
+     */
+    getCurrentDreameSavedMapId() {
+        if (this.state.map?.metaData?.defaultMap === true) {
+            return undefined;
+        }
+
+        return this.getDreameSavedMapIdForParsedMap(this.state.map);
+    }
+
+    /**
+     * @param {number|undefined} mapId
+     * @returns {string|undefined}
+     */
+    getDreameSavedMapName(mapId) {
+        if (!Number.isSafeInteger(mapId) || !this.dreameMapState.knownMapIds.includes(mapId)) {
+            return undefined;
+        }
+
+        const name = this.dreameMapState.mapInfoById[mapId]?.name;
+
+        return typeof name === "string" && name.trim().length > 0 ? name.trim() : undefined;
+    }
+
+    /**
+     * @private
+     * @param {ValetudoMap} parsedMap
+     * @returns {number}
+     */
+    getDreameMapRotationForParsedMap(parsedMap) {
+        const currentMapId = this.getDreameSavedMapIdForParsedMap(parsedMap);
+
+        return Number.isSafeInteger(currentMapId) ? this.dreameMapState.mapInfoById[currentMapId]?.rotation ?? 0 : 0;
+    }
+
+    /**
+     * @private
+     * @param {Buffer} data
+     * @param {object} query
+     * @param {object} params
+     * @returns {Promise<void>}
+     */
+    async handleUploadedDreameMapJson(data, query, params) {
+        const rawJson = data.toString();
+        let parsedJson;
+        try {
+            parsedJson = JSON.parse(rawJson);
+        } catch {
+            // Non-map uploads use the same trace as JSON without a map list.
+        }
+
+        if (!Array.isArray(parsedJson?.mapstr)) {
+            Logger.trace("Received unhandled multi-map json", {query: query, params: params, data: rawJson});
+            return;
+        }
+
+        const revision = Symbol();
+        this.mapListRevision = revision;
+        this.dreameMapState.mapPreviewCandidates = [];
+        const previousInfo = this.dreameMapState.mapInfoById;
+        const idsByPreview = new Map(Object.entries(this.dreameMapState.mapPreviewDataById).map(
+            ([id, preview]) => [preview.map, Number(id)]
+        ));
+        const mapInfoById = {};
+        const mapPreviewDataById = {};
+
+        if (Number.isSafeInteger(parsedJson.curr_id)) {
+            this.dreameMapState.selectedMapId = parsedJson.curr_id;
+        }
+
+        for (const entry of parsedJson.mapstr) {
+            if (!entry?.map) {
+                continue;
+            }
+            let id = idsByPreview.get(entry.map);
+            if (id === undefined) {
+                try {
+                    const map = await DreameMapParser.PARSE(await DreameMapParser.PREPROCESS(entry.map));
+                    id = this.getDreameSavedMapIdForPreview(map);
+                } catch (e) {
+                    Logger.debug("Unable to parse Dreame saved map from map-list json", e);
+                }
+                if (revision !== this.mapListRevision) {
+                    return;
+                }
+                if (!Number.isSafeInteger(id)) {
+                    continue;
+                }
+                idsByPreview.set(entry.map, id);
+            }
+
+            const rotation = parseRotation(entry.angle);
+            const info = mapInfoById[id] ?? previousInfo[id];
+            mapInfoById[id] = {...info, name: entry.name, rotation: rotation ?? info?.rotation};
+            mapPreviewDataById[id] = {map: entry.map, rotation: rotation};
+        }
+
+        this.dreameMapState.knownMapIds = Object.keys(mapInfoById).map(Number).sort((a, b) => a - b);
+        this.dreameMapState.mapInfoById = mapInfoById;
+        this.dreameMapState.mapPreviewDataById = mapPreviewDataById;
+
+        Logger.debug("Updated Dreame map-list state", {
+            selectedMapId: this.dreameMapState.selectedMapId,
+            knownMapIds: this.dreameMapState.knownMapIds,
+            mapInfoById: this.dreameMapState.mapInfoById
+        });
+    }
+
+    /**
+     * @param {object} payload
+     * @param {object} miotActions
+     * @param {object} miotActions.map_edit
+     * @param {number} miotActions.map_edit.siid
+     * @param {number} miotActions.map_edit.aiid
+     * @param {object} miotProperties
+     * @param {object} miotProperties.mapDetails
+     * @param {number} miotProperties.mapDetails.piid
+     * @param {object} miotProperties.actionResult
+     * @param {number} miotProperties.actionResult.piid
+     * @param {object} [options]
+     * @param {number} [options.timeout]
+     * @returns {Promise<number|undefined>}
+     */
+    async sendDreameMapEditAction(payload, miotActions, miotProperties, options = {}) {
+        Logger.debug("Sending Dreame map edit payload", payload);
+
+        const res = await this.sendCommand("action",
+            {
+                did: this.deviceId,
+                siid: miotActions.map_edit.siid,
+                aiid: miotActions.map_edit.aiid,
+                in: [
+                    {
+                        piid: miotProperties.mapDetails.piid,
+                        value: JSON.stringify(payload)
+                    }
+                ]
+            },
+            {timeout: options.timeout}
+        );
+
+        if (
+            res && res.siid === miotActions.map_edit.siid &&
+            res.aiid === miotActions.map_edit.aiid &&
+            Array.isArray(res.out) && res.out.length === 1 &&
+            res.out[0].piid === miotProperties.actionResult.piid
+        ) {
+            return res.out[0].value;
+        }
+
+        return undefined;
     }
 
     getManufacturer() {
@@ -304,6 +726,10 @@ class DreameValetudoRobot extends MiioValetudoRobot {
 
 DreameValetudoRobot.DEVICE_CONF_PATH = "/data/config/miio/device.conf";
 DreameValetudoRobot.TOKEN_FILE_PATH = "/data/config/miio/device.token";
+DreameValetudoRobot.MULTI_MAP_CONFIG_PATH = "/data/config/ava/mult_map.json";
+DreameValetudoRobot.MAP_BACKUP_INFO_PATH = "/data/config/ava/map_bak_info.json";
+DreameValetudoRobot.MAP_INFO_PATH = "/data/log/map_info.bin";
+DreameValetudoRobot.DIVIDE_MAP_PATH = "/data/DivideMap";
 
 DreameValetudoRobot.STATUS_MAP = Object.freeze({
     0: {

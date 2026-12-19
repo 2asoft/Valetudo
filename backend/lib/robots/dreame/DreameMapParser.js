@@ -3,6 +3,8 @@ const Logger = require("../../Logger");
 const mapEntities = require("../../entities/map");
 const uuid = require("uuid");
 const zlib = require("zlib");
+const {hiddenRoomAt} = require("./DreameHiddenRoomRecovery");
+const {toUnrotatedPoint} = require("./DreameMapRotation");
 
 /**
  * P-Frames contain relative changes to the previous I- or even P-Frame
@@ -11,6 +13,24 @@ const zlib = require("zlib");
  */
 
 class DreameMapParser {
+    static CONVERT_MAP_POINT(map, point) {
+        const {x, y} = toUnrotatedPoint(map, point);
+        return DreameMapParser.CONVERT_TO_DREAME_COORDINATES(x, y);
+    }
+
+    static CONVERT_MAP_RECTANGLE(map, {pA, pC}) {
+        const a = DreameMapParser.CONVERT_MAP_POINT(map, pA);
+        const c = DreameMapParser.CONVERT_MAP_POINT(map, pC);
+        if (!map.metaData.dreameAppliedRotation) {
+            return [a.x, a.y, c.x, c.y];
+        }
+
+        return [
+            Math.min(a.x, c.x), Math.max(a.y, c.y),
+            Math.max(a.x, c.x), Math.min(a.y, c.y)
+        ];
+    }
+
     /**
      * This expects the already inflated buffer.
      * Since there are no magic bytes, there's no real way to do sanity checking which is sad.
@@ -37,7 +57,11 @@ class DreameMapParser {
 
         const layers = [];
         const entities = [];
-        const metaData = {};
+        const metaData = {
+            dreameMapId: parsedHeader.id,
+            dreameFrameId: parsedHeader.frame_id,
+            dreameMapSource: mapType
+        };
 
         if (parsedHeader.robot_position.valid === true) {
             entities.push(
@@ -74,6 +98,9 @@ class DreameMapParser {
             const imageData = buf.subarray(HEADER_SIZE, HEADER_SIZE + parsedHeader.width * parsedHeader.height);
             const activeSegmentIds = [];
             const segmentNames = {};
+            const segmentCleanOrder = {};
+            const segmentCleanSets = {};
+            const hiddenSegmentIds = [];
             const segmentMaterials = {};
             let additionalData = {};
 
@@ -93,22 +120,53 @@ class DreameMapParser {
                 metaData.vendorMapId = parseInt(additionalData.curid);
             }
 
+            if (Array.isArray(additionalData.delsr)) {
+                hiddenSegmentIds.push(...additionalData.delsr.map(segmentId => segmentId.toString()));
+            }
+
+            if (additionalData.cleanset !== undefined) {
+                try {
+                    const cleanSet = typeof additionalData.cleanset === "string" ? JSON.parse(additionalData.cleanset) : additionalData.cleanset;
+
+                    if (cleanSet !== null && typeof cleanSet === "object" && !Array.isArray(cleanSet)) {
+                        Object.keys(cleanSet).forEach(segmentId => {
+                            if (Array.isArray(cleanSet[segmentId])) {
+                                segmentCleanSets[segmentId] = cleanSet[segmentId];
+                            }
+                        });
+                    }
+                } catch (e) {
+                    Logger.warn("Error while parsing Dreame segment cleanset", e);
+                }
+            }
+
             if (additionalData.seg_inf) {
                 Object.keys(additionalData.seg_inf).forEach(segmentId => {
                     if (additionalData.seg_inf[segmentId].name) {
                         segmentNames[segmentId] = Buffer.from(additionalData.seg_inf[segmentId].name, "base64").toString("utf8");
                     }
 
+                    if (additionalData.cleanareaorder !== undefined && Array.isArray(additionalData.cleanareaorder)) {
+                        const foundEntry = additionalData.cleanareaorder.find(entry => Object.keys(entry).includes(segmentId));
+
+                        if (foundEntry !== undefined) {
+                            segmentCleanOrder[segmentId] = foundEntry[segmentId];
+                        }
+                    }
+
                     if (additionalData.seg_inf[segmentId].material !== undefined) {
+                        const rawMaterial = additionalData.seg_inf[segmentId].material;
+                        const rawDirection = additionalData.seg_inf[segmentId].direction;
                         let material;
-                        switch (additionalData.seg_inf[segmentId].material) {
+
+                        switch (rawMaterial) {
                             case 0:
                                 material = mapEntities.MapLayer.MATERIAL.GENERIC;
                                 break;
                             case 1:
                                 material = mapEntities.MapLayer.MATERIAL.WOOD_HORIZONTAL;
 
-                                if (additionalData.seg_inf[segmentId].direction === 90) {
+                                if (rawDirection === 90) {
                                     material = mapEntities.MapLayer.MATERIAL.WOOD_VERTICAL;
                                 }
 
@@ -126,15 +184,19 @@ class DreameMapParser {
                                 material = mapEntities.MapLayer.MATERIAL.CARPET;
                                 break;
                             default:
-                                Logger.warn("Unhandled segment material", additionalData.seg_inf[segmentId].material);
+                                Logger.warn("Unhandled segment material", rawMaterial);
                         }
 
-                        segmentMaterials[segmentId] = material;
+                        segmentMaterials[segmentId] = {
+                            material: material,
+                            rawMaterial: rawMaterial,
+                            rawDirection: rawDirection
+                        };
                     }
                 });
             }
 
-            layers.push(...DreameMapParser.PARSE_IMAGE(parsedHeader, activeSegmentIds, segmentNames, segmentMaterials, imageData, mapType));
+            layers.push(...DreameMapParser.PARSE_IMAGE(parsedHeader, activeSegmentIds, segmentNames, segmentCleanOrder, segmentCleanSets, hiddenSegmentIds, segmentMaterials, imageData, mapType));
 
             /**
              * Contains saved map data such as virtual restrictions as well as segments
@@ -185,20 +247,38 @@ class DreameMapParser {
                                 l.metaData.active = true;
                             }
 
-                            if (layers.findIndex(eL => {
+                            if (segmentCleanSets[l.metaData.segmentId]) {
+                                DreameMapParser.APPLY_DREAME_CLEAN_SET_METADATA(l.metaData, segmentCleanSets[l.metaData.segmentId]);
+                            }
+
+                            if (Array.isArray(additionalData.delsr)) {
+                                l.metaData.dreameVisibility = !hiddenSegmentIds.includes(l.metaData.segmentId);
+                            }
+
+                            const existingLayer = layers.find(eL => {
                                 return eL.metaData.segmentId === l.metaData.segmentId;
-                            }) === -1) {
+                            });
+
+                            if (existingLayer === undefined) {
                                 layers.push(l);
                             } else {
                                 if (l.metaData.name) {
-                                    layers.find(eL => {
-                                        return eL.metaData.segmentId === l.metaData.segmentId;
-                                    }).metaData.name = l.metaData.name;
+                                    existingLayer.metaData.name = l.metaData.name;
                                 }
-                                if (l.metaData.material) {
-                                    layers.find(eL => {
-                                        return eL.metaData.segmentId === l.metaData.segmentId;
-                                    }).metaData.material = l.metaData.material;
+                                if (l.metaData.cleanOrder) {
+                                    existingLayer.metaData.cleanOrder = l.metaData.cleanOrder;
+                                }
+                                if (l.metaData.dreameCleanSet) {
+                                    DreameMapParser.APPLY_DREAME_CLEAN_SET_METADATA(
+                                        existingLayer.metaData,
+                                        l.metaData.dreameCleanSet
+                                    );
+                                }
+                                if (l.metaData.dreameVisibility !== undefined) {
+                                    existingLayer.metaData.dreameVisibility = l.metaData.dreameVisibility;
+                                }
+                                if (l.metaData.material && existingLayer.metaData.material === undefined) {
+                                    existingLayer.metaData.material = l.metaData.material;
                                 }
                             }
                         } else {
@@ -210,12 +290,28 @@ class DreameMapParser {
                         }
                     });
 
+                    if (rismResult.metaData?.dreameMapId !== undefined) {
+                        metaData.dreameRismMapId = rismResult.metaData.dreameMapId;
+                    }
+
                     if (rismResult.metaData?.dreamePendingMapChange !== undefined) {
                         metaData.dreamePendingMapChange = rismResult.metaData.dreamePendingMapChange;
                     }
                 }
             }
 
+
+            if (mapType === MAP_DATA_TYPES.REGULAR && !additionalData.iscleanlog &&
+                Number.isSafeInteger(additionalData.timestamp_ms) && parsedHeader.robot_position.valid &&
+                Math.abs(buf.readInt16LE(5)) < 32766 && Math.abs(buf.readInt16LE(7)) < 32766 &&
+                layers.some(layer => layer.metaData.dreameVisibility === false)) {
+                const room = hiddenRoomAt(layers,
+                    Math.floor(parsedHeader.robot_position.x / parsedHeader.pixelSize),
+                    Math.floor(parsedHeader.robot_position.y / parsedHeader.pixelSize));
+                if (room !== undefined) {
+                    metaData.dreameHiddenRoomPose = {segmentId: room, timestamp: additionalData.timestamp_ms};
+                }
+            }
 
             if (additionalData.tr) {
                 const paths = DreameMapParser.PARSE_PATH(parsedHeader, additionalData.tr, additionalData.l2r === 1);
@@ -462,6 +558,21 @@ class DreameMapParser {
         });
     }
 
+    static APPLY_DREAME_CLEAN_SET_METADATA(metaData, cleanSet) {
+        metaData.dreameCleanSet = cleanSet;
+        metaData.dreameSuctionLevel = cleanSet[0];
+        metaData.dreameWaterVolume = cleanSet[1];
+        metaData.dreameCleaningTimes = cleanSet[2];
+
+        if (cleanSet[4] !== undefined) {
+            metaData.dreameCleaningMode = cleanSet[4];
+        }
+
+        if (cleanSet[5] !== undefined) {
+            metaData.dreameMoppingSettings = cleanSet[5];
+        }
+    }
+
     static PARSE_HEADER(buf) {
         const parsedHeader = {
             robot_position: {},
@@ -500,7 +611,7 @@ class DreameMapParser {
         return parsedHeader;
     }
 
-    static PARSE_IMAGE(parsedHeader, activeSegmentIds, segmentNames, segmentMaterials, buf, mapType) {
+    static PARSE_IMAGE(parsedHeader, activeSegmentIds, segmentNames, segmentCleanOrder, segmentCleanSets, hiddenSegmentIds, segmentMaterials, buf, mapType) {
         const floorPixels = [];
         const wallPixels = [];
         const segments = {};
@@ -617,8 +728,25 @@ class DreameMapParser {
                 metaData.name = segmentNames[segmentId];
             }
 
+            if (segmentCleanOrder[segmentId]) {
+                metaData.cleanOrder = segmentCleanOrder[segmentId];
+            }
+
+            if (segmentCleanSets[segmentId]) {
+                DreameMapParser.APPLY_DREAME_CLEAN_SET_METADATA(metaData, segmentCleanSets[segmentId]);
+            }
+
+            if (hiddenSegmentIds.length > 0) {
+                metaData.dreameVisibility = !hiddenSegmentIds.includes(segmentId);
+            }
+
             if (segmentMaterials[segmentId]) {
-                metaData.material = segmentMaterials[segmentId];
+                metaData.material = segmentMaterials[segmentId].material;
+                metaData.dreameMaterial = segmentMaterials[segmentId].rawMaterial;
+
+                if (segmentMaterials[segmentId].rawDirection !== undefined) {
+                    metaData.dreameMaterialDirection = segmentMaterials[segmentId].rawDirection;
+                }
             }
 
             layers.push(

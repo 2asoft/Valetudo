@@ -5,6 +5,19 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "dreameHiddenRoomRecovery": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["mapId", "segmentId", "destinationMapId"],
+              "properties": {
+                "mapId": {"type": "string", "pattern": "^[0-9]+$"},
+                "segmentId": {"type": "string", "pattern": "^[0-9]+$"},
+                "destinationMapId": {"type": "string", "pattern": "^[0-9]+$"}
+              }
+            }
+          },
           "embedded": {
             "type": "boolean",
             "description": "Whether or not Valetudo is running on the robot itself.\nDetermines if we can do FS access and more."

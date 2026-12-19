@@ -414,6 +414,10 @@ class DreameGen2ValetudoRobot extends DreameValetudoRobot {
                 piid: MIOT_SERVICES.VACUUM_2.PROPERTIES.ERROR_CODE.PIID
             },
             {
+                siid: MIOT_SERVICES.VACUUM_2.SIID,
+                piid: MIOT_SERVICES.VACUUM_2.PROPERTIES.CUSTOMIZED_CLEANING.PIID
+            },
+            {
                 siid: MIOT_SERVICES.BATTERY.SIID,
                 piid: MIOT_SERVICES.BATTERY.PROPERTIES.LEVEL.PIID
             },
@@ -812,26 +816,21 @@ class DreameGen2ValetudoRobot extends DreameValetudoRobot {
             let statusError;
             let statusMetaData = {};
 
-            /*
-                Somewhere in 2022, Dreame firmwares gained the ability to report multiple error codes at once
-                only separated by a comma. At the time of writing, the Valetudo abstraction does not support that.
-                
-                Most of the time, it's two codes with one code being a non-error reminder error code.
-                Additionally, in all reported cases where there were two actual error codes, both of them mapped
-                to the same error type and description in Valetudo.
-                
-                We can therefore simply filter the non-error codes and pick the first remaining element.
-             */
-            if (this.ephemeralState.errorCode.includes(",")) {
-                let errorArray = this.ephemeralState.errorCode.split(",");
-
-                errorArray = errorArray.filter(e => !["68", "114", "122"].includes(e));
-
-                this.ephemeralState.errorCode = errorArray[0] ?? "";
+            const rawCodes = String(this.ephemeralState.errorCode ?? "")
+                .split(",")
+                .map(code => code.trim())
+                .filter(code => code.length > 0);
+            const codes = rawCodes.length > 1 ? rawCodes.filter(code => !["68", "114", "122"].includes(code)) : rawCodes;
+            const errorCode = codes[0] ?? "";
+            if (codes.length > 0 && codes.every(code => code === "62" || code === "78")) {
+                if (codes.includes("78")) {
+                    statusMetaData.dreameHiddenRoomFault = true;
+                } else {
+                    statusMetaData.dreameRouteOnlyFault = true;
+                }
             }
 
-
-            if (this.ephemeralState.errorCode === "0" || this.ephemeralState.errorCode === "") {
+            if (errorCode === "0" || errorCode === "") {
                 statusValue = DreameValetudoRobot.STATUS_MAP[this.ephemeralState.mode]?.value ?? stateAttrs.StatusStateAttribute.VALUE.IDLE;
                 statusFlag = DreameValetudoRobot.STATUS_MAP[this.ephemeralState.mode]?.flag;
 
@@ -855,20 +854,20 @@ class DreameGen2ValetudoRobot extends DreameValetudoRobot {
                     statusFlag = stateAttrs.StatusStateAttribute.FLAG.RESUMABLE;
                 }
             } else {
-                if (this.ephemeralState.errorCode === "68") { // Docked with mop still attached. For some reason, dreame decided to have this as an error
+                if (errorCode === "68") { // Docked with mop still attached. For some reason, dreame decided to have this as an error
                     statusValue = stateAttrs.StatusStateAttribute.VALUE.DOCKED;
 
                     if (!this.hasCapability(capabilities.DreameMopDockDryManualTriggerCapability.TYPE)) {
                         this.valetudoEventStore.raise(new MopAttachmentReminderValetudoEvent({}));
                     }
-                } else if (this.ephemeralState.errorCode === "114") { // Reminder message to regularly clean the mop dock
+                } else if (errorCode === "114") { // Reminder message to regularly clean the mop dock
                     statusValue = stateAttrs.StatusStateAttribute.VALUE.DOCKED;
-                } else if (this.ephemeralState.errorCode === "122") { // Apparently just an info that the water hookup (kit) worked successfully?
+                } else if (errorCode === "122") { // Apparently just an info that the water hookup (kit) worked successfully?
                     statusValue = stateAttrs.StatusStateAttribute.VALUE.DOCKED;
                 } else {
                     statusValue = stateAttrs.StatusStateAttribute.VALUE.ERROR;
 
-                    statusError = DreameValetudoRobot.MAP_ERROR_CODE(this.ephemeralState.errorCode);
+                    statusError = DreameValetudoRobot.MAP_ERROR_CODE(errorCode);
                 }
 
             }

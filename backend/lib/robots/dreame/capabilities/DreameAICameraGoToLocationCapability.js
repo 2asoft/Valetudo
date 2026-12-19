@@ -38,7 +38,7 @@ class DreameAICameraGoToLocationCapability extends GoToLocationCapability {
      * @returns {Promise<void>}
      */
     async goTo(valetudoGoToLocation) {
-        const dreamePoint = DreameMapParser.CONVERT_TO_DREAME_COORDINATES(valetudoGoToLocation.coordinates.x, valetudoGoToLocation.coordinates.y);
+        const dreamePoint = DreameMapParser.CONVERT_MAP_POINT(this.robot.state.map, valetudoGoToLocation.coordinates);
 
         await this.robot.miotHelper.executeAction(
             this.miot_actions.start.siid,
