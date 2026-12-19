@@ -1082,9 +1082,7 @@ export const useSegmentPreferencesApplyControlQuery = (enabled = true) => {
     return useQuery( {
         queryKey: [QueryKey.SegmentPreferencesApplyControl],
         queryFn: fetchSegmentPreferencesApplyControlState,
-        enabled: enabled,
-
-        staleTime: Infinity
+        enabled: enabled
     });
 };
 

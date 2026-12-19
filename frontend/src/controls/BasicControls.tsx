@@ -1,9 +1,12 @@
+import {useCleanupSettings} from "./CleanupSettings";
 import {
     Box,
     Button,
     ButtonGroup,
     DialogContentText,
     Grid2,
+    Menu,
+    MenuItem,
     Paper,
     Skeleton,
     Typography,
@@ -15,6 +18,7 @@ import {
     useRobotStatusQuery,
 } from "../api";
 import {
+    ArrowDropDown as ArrowDropDownIcon,
     Home as HomeIcon,
     Pause as PauseIcon,
     PlayArrow as StartIcon,
@@ -37,21 +41,25 @@ interface CommandButton {
 
 const BasicControls = (): React.ReactElement => {
     const [startConfirmationDialogOpen, setStartConfirmationDialogOpen] = React.useState(false);
+    const [modeMenuAnchor, setModeMenuAnchor] = React.useState<HTMLButtonElement | null>(null);
+    const settings = useCleanupSettings();
     const { data: status, isPending: statusPending } = useRobotStatusQuery();
     const {
         mutate: executeBasicControlCommand,
+        mutateAsync: executeBasicControlCommandAsync,
         isPending: basicControlIsExecuting
     } = useBasicControlMutation();
-
-    const {
-        hasPendingMapAction: hasPendingMapAction
-    } = usePendingMapAction();
-
-    const isPending = basicControlIsExecuting;
+    const {hasPendingMapAction} = usePendingMapAction();
+    const isPending = basicControlIsExecuting || settings.starting;
+    const startFullCleanup = () => settings.start(() => executeBasicControlCommandAsync("start"));
 
     const sendCommand = (command: BasicControlCommand) => {
-        if (command === "start" && hasPendingMapAction) {
+        if (command === "start" && status?.flag === "resumable") {
+            executeBasicControlCommand(command);
+        } else if (command === "start" && hasPendingMapAction) {
             setStartConfirmationDialogOpen(true);
+        } else if (command === "start") {
+            startFullCleanup();
         } else {
             executeBasicControlCommand(command);
         }
@@ -83,13 +91,17 @@ const BasicControls = (): React.ReactElement => {
 
     const { flag, value: state } = status;
 
+    const startButton: CommandButton = {
+        command: "start",
+        enabled: StartStates.includes(state),
+        label: flag === "resumable" ? "Resume" : "Start",
+        Icon: StartIcon,
+    };
+    const modeMenuOpen = modeMenuAnchor !== null;
+    const modeLabel = settings.roomSettings === true ?
+        "Room-specific settings" : "Common settings";
+
     const buttons: CommandButton[] = [
-        {
-            command: "start",
-            enabled: StartStates.includes(state),
-            label: flag === "resumable" ? "Resume" : "Start",
-            Icon: StartIcon,
-        },
         {
             command: "pause",
             enabled: PauseStates.includes(state),
@@ -115,12 +127,44 @@ const BasicControls = (): React.ReactElement => {
             <Grid2>
                 <Paper>
                     <Box p={1.5}>
-                        <Grid2 container direction="column">
+                        <Grid2 container direction="column" spacing={1}>
                             <Grid2>
                                 <ButtonGroup
                                     fullWidth
                                     variant="outlined"
                                 >
+                                    <Button
+                                        variant="outlined"
+                                        size="medium"
+                                        disabled={!startButton.enabled || isPending || (flag !== "resumable" && settings.unavailable)}
+                                        onClick={() => {
+                                            sendCommand(startButton.command);
+                                        }}
+                                        color="inherit"
+                                        style={{height: "3.5em", borderColor: "inherit"}}
+                                        aria-label={settings.supported && settings.roomSettings !== undefined ?
+                                            `${startButton.label}: ${modeLabel}` : startButton.label
+                                        }
+                                    >
+                                        <startButton.Icon />
+                                    </Button>
+                                    {settings.supported && (
+                                        <Button
+                                            variant="outlined"
+                                            size="medium"
+                                            disabled={isPending || settings.unavailable}
+                                            onClick={(event) => {
+                                                setModeMenuAnchor(event.currentTarget);
+                                            }}
+                                            color="inherit"
+                                            style={{height: "3.5em", borderColor: "inherit"}}
+                                            aria-label="Select cleanup settings"
+                                            aria-haspopup="menu"
+                                            aria-expanded={modeMenuOpen ? "true" : undefined}
+                                        >
+                                            <ArrowDropDownIcon />
+                                        </Button>
+                                    )}
                                     {buttons.map(({ label, command, enabled, Icon }) => {
                                         return (
 
@@ -134,17 +178,57 @@ const BasicControls = (): React.ReactElement => {
                                                 }}
                                                 color="inherit"
                                                 style={{height: "3.5em", borderColor: "inherit"}}
+                                                aria-label={label}
                                             >
                                                 <Icon />
                                             </Button>
                                         );
                                     })}
                                 </ButtonGroup >
+                                {settings.loadError && (
+                                    <Typography variant="caption" color="error">
+                                        Could not load the cleanup settings. Start will retry.
+                                    </Typography>
+                                )}
+                                {settings.supported &&
+                                    settings.roomSettings === true && flag !== "resumable" && (
+                                    <Typography variant="caption" color="text.secondary">
+                                        If a full cleanup localizes on another saved map, it restarts using that map&apos;s
+                                        room-specific settings.
+                                    </Typography>
+                                )}
                             </Grid2>
                         </Grid2>
                     </Box>
                 </Paper>
             </Grid2>
+
+            <Menu
+                anchorEl={modeMenuAnchor}
+                open={modeMenuOpen}
+                onClose={() => {
+                    setModeMenuAnchor(null);
+                }}
+            >
+                <MenuItem
+                    selected={settings.roomSettings === true}
+                    onClick={() => {
+                        settings.setRequested(true);
+                        setModeMenuAnchor(null);
+                    }}
+                >
+                    Room-specific settings
+                </MenuItem>
+                <MenuItem
+                    selected={settings.roomSettings === false}
+                    onClick={() => {
+                        settings.setRequested(false);
+                        setModeMenuAnchor(null);
+                    }}
+                >
+                    Common settings
+                </MenuItem>
+            </Menu>
 
             <ConfirmationDialog
                 title="Are you sure you want to start a full cleanup?"
@@ -153,7 +237,7 @@ const BasicControls = (): React.ReactElement => {
                     setStartConfirmationDialogOpen(false);
                 }}
                 onAccept={() => {
-                    executeBasicControlCommand("start");
+                    startFullCleanup();
                 }}>
                 <DialogContentText>
                     You currently have a pending MapAction.

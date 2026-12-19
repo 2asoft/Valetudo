@@ -1,3 +1,4 @@
+import {useCleanupSettings} from "./CleanupSettings";
 import {
     Box,
     Grid2,
@@ -14,10 +15,8 @@ import {
     Capability,
     capabilityToPresetType,
     PresetSelectionState,
-    RobotAttributeClass,
     usePresetSelectionMutation,
     usePresetSelectionsQuery,
-    useRobotAttributeQuery,
 } from "../api";
 import {ExpandLess as CloseIcon, ExpandMore as OpenIcon} from "@mui/icons-material";
 import LoadingFade from "../components/LoadingFade";
@@ -62,14 +61,9 @@ const PresetSelectionControl = (props: PresetSelectionProps): React.ReactElement
     const [presetSelectionSliderOpen, setPresetSelectionSliderOpen] = React.useState(false);
 
     const { capability, label, icon } = props;
-    const { data: preset } = useRobotAttributeQuery(
-        RobotAttributeClass.PresetSelectionState,
-        (attributes) => {
-            return attributes.filter((attribute) => {
-                return attribute.type === capabilityToPresetType[capability];
-            })[0];
-        }
-    );
+    const settings = useCleanupSettings();
+    const type = capabilityToPresetType[capability];
+    const preset = settings.presets?.find(attribute => attribute.type === type);
     const {
         isPending: presetsPending,
         isError: presetLoadError,
@@ -102,7 +96,9 @@ const PresetSelectionControl = (props: PresetSelectionProps): React.ReactElement
         (value) => {
             const level = filteredPresets[value];
             if (level !== preset?.value) {
-                selectPreset(level);
+                selectPreset(level, {
+                    onSuccess: () => settings.rememberPreset(type, level)
+                });
             }
         },
         5_000
@@ -140,6 +136,7 @@ const PresetSelectionControl = (props: PresetSelectionProps): React.ReactElement
             <Box px={2.5}>
                 <DiscreteSlider
                     aria-labelledby={`${capability}-slider-label`}
+                    disabled={settings.starting}
                     step={null}
                     value={sliderValue}
                     valueLabelDisplay="off"
@@ -161,6 +158,7 @@ const PresetSelectionControl = (props: PresetSelectionProps): React.ReactElement
         presetsPending,
         marks,
         sliderValue,
+        settings.starting,
     ]);
 
     return (

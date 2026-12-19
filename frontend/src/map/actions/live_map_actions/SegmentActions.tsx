@@ -1,3 +1,4 @@
+import {useCleanupSettings} from "../../../controls/CleanupSettings";
 import {Capability, useCleanSegmentsMutation, useMapSegmentationPropertiesQuery, useRobotStatusQuery} from "../../../api";
 import React from "react";
 import {Box, Button, CircularProgress, Container, Grid2, Typography} from "@mui/material";
@@ -20,6 +21,7 @@ const SegmentActions = (
     props: SegmentActionsProperties
 ): React.ReactElement => {
     const {segments, onClear} = props;
+    const {start, starting, unavailable} = useCleanupSettings();
     const [iterationCount, setIterationCount] = React.useState(1);
     const [integrationHelpDialogOpen, setIntegrationHelpDialogOpen] = React.useState(false);
     const [integrationHelpDialogPayload, setIntegrationHelpDialogPayload] = React.useState("");
@@ -35,7 +37,7 @@ const SegmentActions = (
         return state.value;
     });
     const {
-        mutate: executeSegmentAction,
+        mutateAsync: executeSegmentAction,
         isPending: segmentActionExecuting
     } = useCleanSegmentsMutation({
         onSuccess: onClear,
@@ -49,12 +51,12 @@ const SegmentActions = (
             return;
         }
 
-        executeSegmentAction({
+        start(() => executeSegmentAction({
             segment_ids: segments,
             iterations: iterationCount,
             customOrder: mapSegmentationProperties?.customOrderSupport
-        });
-    }, [canClean, didSelectSegments, executeSegmentAction, segments, iterationCount, mapSegmentationProperties]);
+        }));
+    }, [start, canClean, didSelectSegments, executeSegmentAction, segments, iterationCount, mapSegmentationProperties]);
 
     const handleLongClick = React.useCallback(() => {
         setIntegrationHelpDialogPayload(JSON.stringify({
@@ -127,7 +129,7 @@ const SegmentActions = (
             <Grid2 container spacing={1} direction="row-reverse" flexWrap="wrap-reverse">
                 <Grid2>
                     <ActionButton
-                        disabled={!didSelectSegments || segmentActionExecuting || !canClean}
+                        disabled={starting || unavailable || !didSelectSegments || segmentActionExecuting || !canClean}
                         color="inherit"
                         size="medium"
                         variant="extended"

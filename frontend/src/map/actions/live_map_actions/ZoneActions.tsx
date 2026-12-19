@@ -1,3 +1,4 @@
+import {useCleanupSettings} from "../../../controls/CleanupSettings";
 import {
     Capability,
     useCleanZonesMutation,
@@ -32,6 +33,7 @@ const ZoneActions = (
     props: ZoneActionsProperties
 ): React.ReactElement => {
     const { zones, convertPixelCoordinatesToCMSpace, onClear, onAdd } = props;
+    const {start, starting, unavailable} = useCleanupSettings();
     const [iterationCount, setIterationCount] = React.useState(1);
     const [integrationHelpDialogOpen, setIntegrationHelpDialogOpen] = React.useState(false);
     const [integrationHelpDialogPayload, setIntegrationHelpDialogPayload] = React.useState("");
@@ -40,7 +42,7 @@ const ZoneActions = (
         return state.value;
     });
     const {
-        mutate: cleanTemporaryZones,
+        mutateAsync: cleanTemporaryZones,
         isPending: cleanTemporaryZonesIsExecuting
     } = useCleanZonesMutation({
         onSuccess: onClear,
@@ -85,11 +87,11 @@ const ZoneActions = (
             return;
         }
 
-        cleanTemporaryZones({
+        start(() => cleanTemporaryZones({
             zones: zonesForAPI,
             iterations: iterationCount
-        });
-    }, [canClean, didSelectZones, zonesForAPI, iterationCount, cleanTemporaryZones]);
+        }));
+    }, [start, canClean, didSelectZones, zonesForAPI, iterationCount, cleanTemporaryZones]);
 
     const handleLongClick = React.useCallback(() => {
         setIntegrationHelpDialogPayload(JSON.stringify({
@@ -159,7 +161,7 @@ const ZoneActions = (
             <Grid2 container spacing={1} direction="row-reverse" flexWrap="wrap-reverse">
                 <Grid2>
                     <ActionButton
-                        disabled={!didSelectZones || cleanTemporaryZonesIsExecuting || !canClean}
+                        disabled={starting || unavailable || !didSelectZones || cleanTemporaryZonesIsExecuting || !canClean}
                         color="inherit"
                         size="medium"
                         variant="extended"

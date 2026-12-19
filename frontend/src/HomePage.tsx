@@ -1,4 +1,5 @@
 import {Box, Divider, Grid2, styled} from "@mui/material";
+import {CleanupSettingsProvider} from "./controls/CleanupSettings";
 import ControlsBody from "./controls";
 import {useIsMobileView} from "./hooks";
 import {FullHeightGrid} from "./components/FullHeightGrid";
@@ -10,7 +11,7 @@ const ScrollableGrid = styled(Grid2)({
     overflow: "auto",
 });
 
-const HomePage = (): React.ReactElement => {
+const HomeLayout = (): React.ReactElement => {
     const mobileView = useIsMobileView();
     const [mobileControlsOpen, setMobileControlsOpen] = React.useState(false);
 
@@ -56,5 +57,7 @@ const HomePage = (): React.ReactElement => {
         </FullHeightGrid>
     );
 };
+
+const HomePage = (): React.ReactElement => <CleanupSettingsProvider><HomeLayout/></CleanupSettingsProvider>;
 
 export default HomePage;
