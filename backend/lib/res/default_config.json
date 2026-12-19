@@ -55,7 +55,8 @@
     "logLevel": "info",
     "debug": {
         "debugHassAnchors": false,
-        "storeRawFDSUploads": false
+        "storeRawFDSUploads": false,
+        "debugToolsEnabled": false
     },
     "networkAdvertisement": {
         "enabled": true
