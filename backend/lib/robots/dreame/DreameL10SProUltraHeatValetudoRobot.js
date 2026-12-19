@@ -1,6 +1,7 @@
 const capabilities = require("./capabilities");
 const DreameGen2ValetudoRobot = require("./DreameGen2ValetudoRobot");
 const DreameGen4ValetudoRobot = require("./DreameGen4ValetudoRobot");
+const DreameMapChangeCleaningTaskMonitor = require("./DreameMapChangeCleaningTaskMonitor");
 const DreameQuirkFactory = require("./DreameQuirkFactory");
 const DreameValetudoRobot = require("./DreameValetudoRobot");
 const entities = require("../../entities");
@@ -193,6 +194,32 @@ class DreameL10SProUltraHeatValetudoRobot extends DreameGen4ValetudoRobot {
             piid: DreameGen2ValetudoRobot.MIOT_SERVICES.VACUUM_2.PROPERTIES.CUSTOMIZED_CLEANING.PIID
         }));
 
+        const basicControlCapability = this.capabilities[capabilities.DreameBasicControlCapability.TYPE];
+        const mapSegmentationCapability = this.capabilities[capabilities.DreameMapSegmentationCapability.TYPE];
+        const segmentPreferencesApplyControlCapability =
+            this.capabilities[capabilities.DreameSegmentPreferencesApplyControlCapability.TYPE];
+        const zoneCleaningCapability = this.capabilities[capabilities.DreameZoneCleaningCapability.TYPE];
+
+        this.cleaningTaskMonitor = new DreameMapChangeCleaningTaskMonitor({
+            robot: this,
+            actions: {
+                start: () => basicControlCapability.executeStartAction(),
+                stop: () => basicControlCapability.executeStopAction(),
+                home: () => basicControlCapability.executeHomeAction()
+            },
+            selectMap: mapId => this.capabilities[capabilities.DreameMultiMapControlCapability.TYPE].selectRecoveryMap(mapId),
+            hasNoCleaningProgress: async () => {
+                const stats = await this.capabilities[capabilities.DreameCurrentStatisticsCapability.TYPE].getStatistics();
+                return stats.some(point => point.type === "area" && point.value === 0) &&
+                    stats.some(point => point.type === "time" && point.value === 0);
+            },
+            segmentPreferencesApplyControl: segmentPreferencesApplyControlCapability
+        });
+
+        basicControlCapability.setCleaningTaskMonitor(this.cleaningTaskMonitor);
+        mapSegmentationCapability.setCleaningTaskMonitor(this.cleaningTaskMonitor);
+        zoneCleaningCapability.setCleaningTaskMonitor(this.cleaningTaskMonitor);
+
         this.registerCapability(new capabilities.DreameSegmentPreferencesCapability({
             robot: this,
             miot_actions: {
@@ -305,6 +332,21 @@ class DreameL10SProUltraHeatValetudoRobot extends DreameGen4ValetudoRobot {
         }));
 
 
+    }
+
+    onIncomingCloudMessage(msg) {
+        const handled = super.onIncomingCloudMessage(msg);
+        const vacuum = DreameGen2ValetudoRobot.MIOT_SERVICES.VACUUM_2;
+        const startedAutoTask = msg.method === "properties_changed" && msg.params.some(property =>
+            property.siid === vacuum.SIID && property.piid === vacuum.PROPERTIES.TASK_STATUS.PIID && property.value === 1
+        );
+
+        if (startedAutoTask && this.ephemeralState.mode === 2) {
+            this.cleaningTaskMonitor.trackFirmwareFullCleanup().catch(err => {
+                Logger.warn("Unable to track firmware-initiated Dreame full cleanup", err);
+            });
+        }
+        return handled;
     }
 
     parseAndUpdateState(data) {

@@ -131,6 +131,22 @@ describe("DreameMultiMapControlCapability", function() {
         assert.deepEqual(calls.payloads[0].options, {timeout: 5000});
     });
 
+    it("allows only recovery selection with a stopped route fault", async () => {
+        // Arrange
+        const {capability, robot, calls} = makeCapability();
+        robot.state.getFirstMatchingAttribute = () => ({
+            value: "error", metaData: {dreameStoppedWithRouteFault: true}
+        });
+
+        // Act
+        const manual = await capability.selectMap("64").catch(error => error.message);
+        await capability.selectRecoveryMap("66");
+
+        // Assert
+        assert.equal(manual, "Cannot edit saved maps while the robot is active.");
+        assert.deepEqual(calls.payloads.map(request => request.payload.mapid), [66]);
+    });
+
     it("should reject unknown maps", async function() {
         const {capability} = makeCapability();
 

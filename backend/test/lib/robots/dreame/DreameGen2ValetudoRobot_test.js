@@ -65,6 +65,28 @@ describe("DreameGen2ValetudoRobot", function() {
         assert.equal(withReminder.metaData.dreameHiddenRoomFault, true);
     });
 
+    it("only recognizes a latched route fault when the firmware has stopped and ended the task", () => {
+        // Arrange
+        const robot = makeGen2Robot();
+        const report = (mode, task, faults) => {
+            robot.parseAndUpdateState([
+                {siid: 4, piid: 1, value: mode},
+                {siid: 4, piid: 7, value: task},
+                {siid: 4, piid: 18, value: faults}
+            ]);
+            return robot.state.getFirstMatchingAttributeByConstructor(stateAttrs.StatusStateAttribute)
+                .metaData.dreameStoppedWithRouteFault;
+        };
+
+        // Act
+        const states = [
+            report(3, 0, "62"), report(17, 1, "62"), report(17, 0, "62,64"), report(17, 0, "62")
+        ];
+
+        // Assert
+        assert.deepEqual(states, [undefined, undefined, undefined, true]);
+    });
+
     it("does not mark hidden-room faults for route error alone, mixed unrelated faults, or empty error codes", function() {
         // Arrange
         const robot = makeGen2Robot();

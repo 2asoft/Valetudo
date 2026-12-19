@@ -827,6 +827,9 @@ class DreameGen2ValetudoRobot extends DreameValetudoRobot {
                     statusMetaData.dreameHiddenRoomFault = true;
                 } else {
                     statusMetaData.dreameRouteOnlyFault = true;
+                    if (rawCodes.length === 1 && this.ephemeralState.mode === 17 && this.ephemeralState.taskStatus === 0) {
+                        statusMetaData.dreameStoppedWithRouteFault = true;
+                    }
                 }
             }
 

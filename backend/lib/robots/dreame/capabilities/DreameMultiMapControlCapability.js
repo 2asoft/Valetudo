@@ -59,8 +59,27 @@ class DreameMultiMapControlCapability extends MultiMapControlCapability {
      * @returns {Promise<void>}
      */
     async selectMap(mapId) {
-        const parsedMapId = this.parseKnownMapId(mapId);
         this.assertMapManagementAllowed();
+        await this.sendMapSelection(mapId);
+    }
+
+    /** @param {string} mapId */
+    async selectRecoveryMap(mapId) {
+        const status = this.robot.state.getFirstMatchingAttribute({
+            attributeClass: entities.state.attributes.StatusStateAttribute.name
+        });
+        if (!status?.metaData?.dreameStoppedWithRouteFault) {
+            this.assertMapManagementAllowed();
+        }
+        await this.sendMapSelection(mapId);
+    }
+
+    /**
+     * @private
+     * @param {string} mapId
+     */
+    async sendMapSelection(mapId) {
+        const parsedMapId = this.parseKnownMapId(mapId);
 
         const resultCode = await this.robot.sendDreameMapEditAction(
             {sm: {}, mapid: parsedMapId},
